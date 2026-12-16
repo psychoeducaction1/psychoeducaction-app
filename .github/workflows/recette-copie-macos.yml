@@ -1,0 +1,75 @@
+name: Recette ponctuelle du collage sur Safari
+on:
+  push:
+    branches: [codex/recette-copie-macos]
+    paths: [.github/workflows/recette-copie-macos.yml]
+permissions: {}
+jobs:
+  safari:
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - name: Copier puis coller une note fictive dans Safari
+        run: |
+          sw_vers
+          sudo safaridriver --enable
+          defaults write com.apple.Safari AllowRemoteAutomation -bool true
+          python3 - <<'PY'
+          import http.server,json,subprocess,threading,time,urllib.request,socket
+          from urllib.error import HTTPError, URLError
+          body="<!doctype html><meta charset=\"utf-8\"><title>Recette fictive</title><style>#source{white-space:pre-wrap}</style><div id=\"source\" contenteditable=\"true\"><span style=\"font-weight:bold\">Objectif</span>\n\nParagraphe fictif</div><div id=\"destination\" contenteditable=\"true\"></div><script>const textColors = [\n    '#28211b',\n    '#854f2d',\n    '#a12638',\n    '#195582',\n    '#267049',\n    '#69449a'\n];\nconst textFonts = [\n    'Arial',\n    'Georgia',\n    'Verdana'\n];\nconst textSizes = [\n    12,\n    14,\n    16,\n    18,\n    22\n];\nconst defaultInlineStyle = [\n    0,\n    0,\n    0,\n    1\n];\nconst maxTextFormats = 128;\nconst sameStyle = (a, b)=>a.every((value, index)=>value === b[index]);\nfunction parseTextFormats(text, source) {\n    if (!source || source.length > 4096) return null;\n    try {\n        const formats = JSON.parse(source);\n        if (!Array.isArray(formats) || formats.length > maxTextFormats) return null;\n        let previousEnd = 0;\n        for (const format of formats){\n            if (!Array.isArray(format) || format.length !== 6 || !format.every(Number.isInteger)) return null;\n            const [start, end, flags, color, font, size] = format;\n            if (start < previousEnd || end <= start || end > text.length || flags < 0 || flags > 7 || color < 0 || color >= textColors.length || font < 0 || font >= textFonts.length || size < 0 || size >= textSizes.length) return null;\n            previousEnd = end;\n        }\n        return formats;\n    } catch  {\n        return null;\n    }\n}\nconst escapeFormattedText = (text)=>text.replace(/[&<>\"']/g, (character)=>({\n            '&': '&amp;',\n            '<': '&lt;',\n            '>': '&gt;',\n            '\"': '&quot;',\n            \"'\": '&#39;'\n        })[character] ?? character);\nfunction inlineCss([flags, color, font, size]) {\n    return 'font-weight:' + (flags & 1 ? 'bold' : 'normal') + ';font-style:' + (flags & 2 ? 'italic' : 'normal') + ';text-decoration:' + (flags & 4 ? 'underline' : 'none') + ';color:' + textColors[color] + ';font-family:' + textFonts[font] + ';font-size:' + textSizes[size] + 'px';\n}\nfunction formattedTextHtml({ text, formats }, newline = '\\n') {\n    let html = '', offset = 0;\n    const escaped = (value)=>escapeFormattedText(value).replace(/\\n/g, newline);\n    for (const [start, end, ...style] of formats){\n        html += escaped(text.slice(offset, start));\n        html += '<span style=\"' + inlineCss(style) + '\">' + escaped(text.slice(start, end)) + '</span>';\n        offset = end;\n    }\n    return html + escaped(text.slice(offset));\n}\nfunction noteClipboardHtml({ text, formats }) {\n    const lineBreaks = (value)=>escapeFormattedText(value).replace(/\\r\\n?|\\n/g, '<br>');\n    let html = '', offset = 0;\n    for (const [start, end, flags] of formats){\n        html += lineBreaks(text.slice(offset, start));\n        let styled = lineBreaks(text.slice(start, end));\n        if (flags & 1) styled = '<strong>' + styled + '</strong>';\n        if (flags & 2) styled = '<em>' + styled + '</em>';\n        if (flags & 4) styled = '<u>' + styled + '</u>';\n        html += styled;\n        offset = end;\n    }\n    return '<div>' + html + lineBreaks(text.slice(offset)) + '</div>';\n}\nfunction colorIndex(value) {\n    const rgb = /^rgb\\(\\s*(\\d+),\\s*(\\d+),\\s*(\\d+)\\s*\\)$/i.exec(value);\n    const hex = rgb ? '#' + rgb.slice(1).map((channel)=>Number(channel).toString(16).padStart(2, '0')).join('') : value.toLowerCase();\n    return textColors.findIndex((color)=>color === hex);\n}\nfunction readEditor(root) {\n    let text = '';\n    let started = false;\n    const formats = [];\n    const add = (value, style)=>{\n        if (!value) return;\n        started = true;\n        const start = text.length;\n        text += value;\n        if (sameStyle(style, defaultInlineStyle)) return;\n        const previous = formats.at(-1);\n        if (previous && previous[1] === start && sameStyle(style, [\n            previous[2],\n            previous[3],\n            previous[4],\n            previous[5]\n        ])) {\n            formats[formats.length - 1] = [\n                previous[0],\n                text.length,\n                ...style\n            ];\n        } else formats.push([\n            start,\n            text.length,\n            ...style\n        ]);\n    };\n    const read = (node, inherited)=>{\n        if (node.nodeType === Node.TEXT_NODE) {\n            add(node.textContent ?? '', inherited);\n            return;\n        }\n        if (!(node instanceof HTMLElement)) return;\n        const tag = node.tagName;\n        if (tag === 'BR') {\n            add('\\n', defaultInlineStyle);\n            return;\n        }\n        const block = node !== root && (tag === 'DIV' || tag === 'P');\n        if (block) {\n            if (started) add('\\n', defaultInlineStyle);\n            started = true;\n            if (!node.textContent && node.querySelectorAll('br').length === 1) return;\n        }\n        let [flags, color, font, size] = inherited;\n        const styles = node.style;\n        if (tag === 'B' || tag === 'STRONG' || styles.fontWeight === 'bold' || Number(styles.fontWeight) >= 600) flags |= 1;\n        else if (styles.fontWeight === 'normal' || styles.fontWeight === '400') flags &= ~1;\n        if (tag === 'I' || tag === 'EM' || styles.fontStyle === 'italic') flags |= 2;\n        else if (styles.fontStyle === 'normal') flags &= ~2;\n        if (tag === 'U' || styles.textDecorationLine.includes('underline')) flags |= 4;\n        else if (styles.textDecorationLine === 'none') flags &= ~4;\n        const setColor = colorIndex(styles.color || node.getAttribute('color') || '');\n        const setFont = (styles.fontFamily || node.getAttribute('face') || '').replace(/[\"']/g, '').split(',')[0].trim();\n        const fontIndex = textFonts.findIndex((value)=>value.toLowerCase() === setFont.toLowerCase());\n        const legacySize = node.getAttribute('size');\n        const sizeIndex = legacySize ? Number(legacySize) - 1 : textSizes.findIndex((value)=>styles.fontSize === value + 'px');\n        if (setColor >= 0) color = setColor;\n        if (fontIndex >= 0) font = fontIndex;\n        if (sizeIndex >= 0 && sizeIndex < textSizes.length) size = sizeIndex;\n        node.childNodes.forEach((child)=>read(child, [\n                flags,\n                color,\n                font,\n                size\n            ]));\n    };\n    if (root.childNodes.length !== 1 || root.firstChild?.nodeName !== 'BR') root.childNodes.forEach((node)=>read(node, defaultInlineStyle));\n    return {\n        text,\n        formats\n    };\n}\nfunction copyClinicalNoteSelection(event) {\n    const root = event.currentTarget;\n    const document = root.ownerDocument;\n    const selection = document.getSelection();\n    if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return;\n    const range = selection.getRangeAt(0);\n    if (!root.contains(range.commonAncestorContainer)) return;\n    const content = document.createElement('div');\n    content.append(range.cloneContents());\n    let ancestor = range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement;\n    while(ancestor && ancestor !== root){\n        const wrapper = ancestor.cloneNode(false);\n        while(content.firstChild)wrapper.appendChild(content.firstChild);\n        content.append(wrapper);\n        ancestor = ancestor.parentElement;\n    }\n    const value = readEditor(content);\n    if (!value.text) return;\n    event.clipboardData.setData('text/plain', value.text);\n    event.clipboardData.setData('text/html', noteClipboardHtml(value));\n    event.preventDefault();\n}\n\ndocument.getElementById('source').addEventListener('copy',copyClinicalNoteSelection)\ndocument.getElementById('destination').addEventListener('paste',event=>{\n  window.copied={plain:event.clipboardData.getData('text/plain'),html:event.clipboardData.getData('text/html')};\n})\n</script>".encode()
+          class Handler(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  self.send_response(200)
+                  self.send_header("Content-Type","text/html; charset=utf-8")
+                  self.end_headers()
+                  self.wfile.write(body)
+              def log_message(self,*_): pass
+          server=http.server.HTTPServer(("127.0.0.1",0),Handler)
+          threading.Thread(target=server.serve_forever,daemon=True).start()
+          sock=socket.socket()
+          sock.bind(("127.0.0.1",0))
+          port=sock.getsockname()[1]
+          sock.close()
+          driver=subprocess.Popen(["/usr/bin/safaridriver","-p",str(port)])
+          def request(method,path,data=None):
+              query=urllib.request.Request(f"http://127.0.0.1:{port}{path}",
+                  json.dumps(data).encode() if data is not None else None,{"Content-Type":"application/json"},method=method)
+              try:
+                  with urllib.request.urlopen(query,timeout=25) as response: return json.load(response).get("value")
+              except HTTPError as error:
+                  raise RuntimeError(error.read().decode()) from error
+          session=None
+          try:
+              for i in range(30):
+                  try:
+                      request("GET","/status")
+                      break
+                  except URLError: time.sleep(.2)
+              setup=request("POST","/session",{"capabilities":{"alwaysMatch":{"browserName":"safari"}}})
+              session="/session/"+setup["sessionId"]
+              print("Safari " + str(setup["capabilities"].get("browserVersion")),flush=True)
+              def invoke(path,data): return request("POST",session+path,data)
+              def js(code): return invoke("/execute/sync",{"script":code,"args":[]})
+              request("POST",session+"/url",{"url":f"http://127.0.0.1:{server.server_port}/"})
+              def shortcut(key):
+                  invoke("/actions",{"actions":[{"type":"key","id":"keys","actions":[
+                      {"type":"keyDown","value":"\ue03d"},{"type":"keyDown","value":key},{"type":"keyUp","value":key},{"type":"keyUp","value":"\ue03d"}]}]})
+              js("const source=document.getElementById('source'); source.focus(); const range=document.createRange(); range.selectNodeContents(source); const sel=window.getSelection(); sel.removeAllRanges(); sel.addRange(range);")
+              shortcut("c")
+              js("document.getElementById('destination').focus();")
+              shortcut("v")
+              result=js("return {clipboard:window.copied||null,pasted:document.getElementById('destination').innerHTML}")
+              print(json.dumps(result),flush=True)
+              assert result["clipboard"], "No native paste event observed"
+              assert result["clipboard"]["plain"].replace("\r\n","\n")=="Objectif\n\nParagraphe fictif",result
+              markup=result["clipboard"]["html"].lower()
+              assert "objectif" in markup and ("<strong" in markup or "<b>" in markup or "font-weight" in markup),result
+              assert "paragraphe fictif" in result["pasted"].lower(),result
+              print("SAFARI_MACOS_COPY_PASTE_OK",flush=True)
+          finally:
+              if session:
+                  try: request("DELETE",session)
+                  except Exception: pass
+              driver.terminate()
+          PY
