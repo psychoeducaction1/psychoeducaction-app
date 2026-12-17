@@ -67,6 +67,18 @@ jobs:
               assert "objectif" in markup and ("<strong" in markup or "<b>" in markup or "font-weight" in markup),result
               assert "paragraphe fictif" in result["pasted"].lower(),result
               print("SAFARI_MACOS_COPY_PASTE_OK",flush=True)
+              js("const old=document.getElementById('source'); const source=document.createElement('article'); source.id='source'; source.innerHTML=old.innerHTML; source.addEventListener('copy',copyClinicalNoteSelection); old.replaceWith(source); const dest=document.getElementById('destination'); dest.textContent=''; dest.blur(); window.copied=null; const range=document.createRange(); range.selectNodeContents(source); const sel=window.getSelection(); sel.removeAllRanges(); sel.addRange(range);")
+              shortcut("c")
+              js("document.getElementById('destination').focus();")
+              shortcut("v")
+              read_only=js("return {clipboard:window.copied||null,pasted:document.getElementById('destination').innerHTML}")
+              print("READ_ONLY " + json.dumps(read_only),flush=True)
+              assert read_only["clipboard"], "No paste event from read-only selection"
+              assert read_only["clipboard"]["plain"].replace("\r\n","\n")=="Objectif\n\nParagraphe fictif",read_only
+              markup=read_only["clipboard"]["html"].lower()
+              assert "objectif" in markup and ("<strong" in markup or "<b>" in markup or "font-weight" in markup),read_only
+              assert "paragraphe fictif" in read_only["pasted"].lower(),read_only
+              print("SAFARI_MACOS_READ_ONLY_COPY_PASTE_OK",flush=True)
           finally:
               if session:
                   try: request("DELETE",session)
